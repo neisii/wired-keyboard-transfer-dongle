@@ -11,15 +11,10 @@
 //   - USB Mode: "USB-OTG (TinyUSB)"   (Hardware CDC and JTAG는 USB Host와 PHY 충돌)
 //   - USB CDC On Boot: Disabled       (시리얼 로그 불가, 디버그는 LED로 확인)
 //   - 나머지(Flash 16MB, Partition 16M 등)는 동일
-//   - 필요 라이브러리: Adafruit DotStar (BLE는 ESP32 코어 내장 라이브러리 사용)
+//   - ESP32 core 4.0.0 기준 (BLE API가 3.x와 다름). 라이브러리: Adafruit DotStar
 
 #include <Adafruit_DotStar.h>
-#include <BLEDevice.h>
-#include <BLEServer.h>
-#include <BLEHIDDevice.h>
-#include <BLESecurity.h>
-#include <HIDTypes.h>
-#include <esp_gap_ble_api.h>
+#include <BLE.h>   // ESP32 core 4.0.0 통합 BLE API (BLEDevice.h 등은 제거됨)
 
 extern "C" {
 #include "usb/usb_host.h"
@@ -47,70 +42,55 @@ static const uint8_t kReportMap[] = {
   0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01,
   0x75, 0x01, 0x95, 0x08, 0x81, 0x02,                   // modifiers
   0x95, 0x01, 0x75, 0x08, 0x81, 0x01,                   // reserved
-  0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x95, 0x05, 0x75, 0x01, 0x91, 0x02, // LEDs (out)
-  0x95, 0x01, 0x75, 0x03, 0x91, 0x01,                   // LED padding
-  0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x15, 0x00, 0x25, 0x65,
-  0x95, 0x06, 0x75, 0x08, 0x81, 0x00,                   // 6 keys
+  0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x25, 0x65,
+  0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00,       // 6 keys
   0xC0
 };
 
-static BLEServer*         g_server = nullptr;
-static BLEHIDDevice*      g_hid    = nullptr;
-static BLECharacteristic* g_input  = nullptr;
-static volatile bool      g_bleConnected = false;
-static QueueHandle_t      g_reportQ;   // USB task -> loop()
-
-class ServerCb : public BLEServerCallbacks {
-  void onConnect(BLEServer*) override    { g_bleConnected = true; }
-  void onDisconnect(BLEServer* s) override {
-    g_bleConnected = false;
-    s->getAdvertising()->start();        // 자동 재광고
-  }
-};
-
-static void clearBonds() {
-  int n = esp_ble_get_bond_device_num();
-  if (n <= 0) return;
-  esp_ble_bond_dev_t* list = (esp_ble_bond_dev_t*)malloc(sizeof(esp_ble_bond_dev_t) * n);
-  if (!list) return;
-  if (esp_ble_get_bond_device_list(&n, list) == ESP_OK) {
-    for (int i = 0; i < n; i++) esp_ble_remove_bond_device(list[i].bd_addr);
-  }
-  free(list);
-}
+static BLEServer         g_server;
+static BLECharacteristic g_input;
+static volatile bool     g_bleConnected = false;
+static volatile uint16_t g_connHandle = 0;
+static QueueHandle_t     g_reportQ;   // USB task -> loop()
 
 static void bleBegin() {
-  BLEDevice::init(BLE_NAME);
-  BLEDevice::setSecurityCallbacks(nullptr);
+  BTStatus st = BLE.begin(BLE_NAME);
+  if (!st) {                              // 초기화 실패: LED 빨강 고정
+    setLed(true, 255, 0, 0);
+    for (;;) delay(1000);
+  }
 
-  g_server = BLEDevice::createServer();
-  g_server->setCallbacks(new ServerCb());
+  BLESecurity sec = BLE.getSecurity();
+  sec.setAuthenticationMode(true, false, true);   // bonding, no MITM, Secure Connections
 
-  g_hid = new BLEHIDDevice(g_server);
-  g_input = g_hid->inputReport(1);
-  g_hid->outputReport(1);                // 호스트 LED(Caps 등) 수신용, 현재는 무시
-  g_hid->manufacturer()->setValue("DIY");
-  g_hid->pnp(0x02, 0x05AC, 0x0220, 0x0100);
-  g_hid->hidInfo(0x00, 0x01);
-  g_hid->reportMap((uint8_t*)kReportMap, sizeof(kReportMap));
-  g_hid->startServices();
-  g_hid->setBatteryLevel(100);
+  g_server = BLE.createServer();
+  g_server.onConnect([](BLEServer, const BLEConnInfo& conn) {
+    g_connHandle = conn.getHandle();
+    g_bleConnected = true;
+  });
+  g_server.onDisconnect([](BLEServer, const BLEConnInfo&, uint8_t) {
+    g_bleConnected = false;
+    BLE.startAdvertising();               // 자동 재광고
+  });
 
-  BLESecurity* sec = new BLESecurity();
-  sec->setAuthenticationMode(ESP_LE_AUTH_BOND);
-  sec->setCapability(ESP_IO_CAP_NONE);   // Just Works
-  sec->setInitEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
+  BLEHIDDevice hid(g_server);
+  hid.manufacturer("DIY");
+  hid.pnp(0x02, 0x05AC, 0x820A, 0x0210);
+  hid.hidInfo(0x00, 0x01);
+  hid.reportMap(kReportMap, sizeof(kReportMap));
+  g_input = hid.inputReport(1);
+  g_server.start();
 
-  BLEAdvertising* adv = g_server->getAdvertising();
-  adv->setAppearance(HID_KEYBOARD);
-  adv->addServiceUUID(g_hid->hidService()->getUUID());
-  adv->start();
+  BLEAdvertising adv = BLE.getAdvertising();
+  adv.setAppearance(BLE_APPEARANCE_HID_KEYBOARD);
+  adv.setScanResponse(true);
+  adv.start();
 }
 
 static void bleSend(const uint8_t* rpt) {
   if (!g_bleConnected) return;
-  g_input->setValue((uint8_t*)rpt, REPORT_LEN);
-  g_input->notify();
+  g_input.setValue(rpt, REPORT_LEN);
+  g_input.notify();
 }
 
 // ---------------------------------------------------------------- USB Host
@@ -301,8 +281,8 @@ void loop() {
   if (digitalRead(BOOT_BTN_PIN) == LOW) {
     if (!pressedAt) pressedAt = millis();
     if (millis() - pressedAt > CLEAR_BOND_MS) {
-      clearBonds();
-      if (g_bleConnected) g_server->disconnect(g_server->getConnId());
+      BLE.getSecurity().deleteAllBonds();
+      if (g_bleConnected) g_server.disconnect(g_connHandle);
       for (int i = 0; i < 6; i++) { setLed(i & 1, 255, 0, 0); delay(100); }
       pressedAt = 0;
       while (digitalRead(BOOT_BTN_PIN) == LOW) delay(10);

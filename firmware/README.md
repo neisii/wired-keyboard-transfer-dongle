@@ -31,7 +31,7 @@ Planck-Wireless 펌웨어 (LILYGO T-Dongle-S3, ESP32-S3).
 
 ## 빌드 설정 (Arduino IDE 2.x)
 
-- ESP32 core by Espressif 3.3.0 이상
+- ESP32 core by Espressif **4.0.0** (4.0부터 BLE API가 바뀌어 `BLEDevice.h`가 없다. 이 펌웨어는 `<BLE.h>` 통합 API 기준이라 3.x 코어에서는 빌드되지 않는다)
 - 라이브러리: Adafruit DotStar (BLE는 코어 내장 라이브러리 사용)
 - 보드 옵션은 `../T-Dongle-S3_양품확인.md`와 같되 아래 두 항목이 다르다.
 
@@ -48,4 +48,12 @@ Planck-Wireless 펌웨어 (LILYGO T-Dongle-S3, ESP32-S3).
 
 ## 상태
 
-- 컴파일과 실기기 테스트를 하지 않았다. 빌드 에러나 동작 문제가 있을 수 있다.
+- 컴파일은 확인했다 (ESP32 core 4.0.0, ESP32S3 Dev Module, USB-OTG, 16MB / app3M_fat9M_16MB. 프로그램 영역 22% 사용).
+- 실기기 BLE 동작 확인: 업로드 후 LED 파란색 0.5초 점멸, 맥북 Bluetooth에서 `Planck-BLE` 페어링, 연결 시 LED 점등. 맥 시스템 정보에서 Connected, `Services: HID BLE`, Vendor ID 0x05AC / Product ID 0x820A로 표시됨.
+- **미확인**: USB Host 키보드 인식과 키 입력 전달. 키보드를 연결한 테스트를 아직 하지 않았다.
+
+## 업로드 요령
+
+- USB Mode가 USB-OTG이므로 실행 중에는 보드가 시리얼 포트로 보이지 않는다. 재업로드는 **BOOT 버튼을 누른 채로 USB를 연결**해서 한다.
+- 포트 이름(`/dev/cu.usbmodem****`)은 연결할 때마다 바뀔 수 있다. "port is busy or doesn't exist" 에러가 나면 `ls /dev/cu.*`로 현재 포트를 확인하고 Tools > Port를 다시 선택한다.
+- 승압 모듈 5V를 보드에 연결한 상태에서는 보드를 PC USB에 꽂지 않는다 (두 전원 충돌).
